@@ -247,7 +247,7 @@ const OcrParser = (() => {
   // exatamente um item: se a descrição de algum item vier num formato
   // estranho, ele ainda é importado (só não deixa de existir nem se funde
   // com o item seguinte, como acontecia antes).
-  const ITEM_ANCHOR_RE = /(?<!\d)(\d{8}(?:-\s*\d{1,2})?)\s+(\d{2,3})\s+(\d\.?\d{3})\s+([A-Za-z]{1,5})\s+([\d.,]+)\s+([\d.,]+)/g;
+  const ITEM_ANCHOR_RE = /(\d{8}(?:-\s*\d{1,2})?)\s+(\d{2,3})\s+(\d\.?\d{3})\s+([A-Za-z]{1,5})\s+([\d.,]+)\s+([\d.,]+)/g;
   // Linha em que o item começa: código + descrição com letras.
   const ITEM_HEADER_RE = /^(\d{2,10})(?:-\d+)?[ \t]+(?=.*[A-Za-zÀ-ÿ])/;
 
@@ -276,6 +276,13 @@ const OcrParser = (() => {
     let match;
     ITEM_ANCHOR_RE.lastIndex = 0;
     while ((match = ITEM_ANCHOR_RE.exec(text)) !== null) {
+      // NCM tem exatamente 8 dígitos: ignora se for só o final de um número
+      // maior (feito à mão em vez de lookbehind, que navegadores antigos não
+      // entendem — e aí o arquivo inteiro falhava ao carregar).
+      if (match.index > 0 && /\d/.test(text[match.index - 1])) {
+        ITEM_ANCHOR_RE.lastIndex = match.index + 1;
+        continue;
+      }
       const unidade = match[4];
       const quantStr = match[5];
 

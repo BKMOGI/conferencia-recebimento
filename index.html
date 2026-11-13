@@ -151,6 +151,29 @@
   </div>
 </div>
 
+<div id="erro-global" hidden style="position:fixed;left:0;right:0;bottom:0;z-index:200;background:#7a1f14;color:#fff;font-size:12px;padding:10px 12px;line-height:1.35;word-break:break-word;"></div>
+<script>
+// Mostra qualquer erro do app na tela (pra dar pra tirar print e diagnosticar).
+(function () {
+  function mostrar(msg) {
+    var el = document.getElementById("erro-global");
+    if (!el) return;
+    el.hidden = false;
+    el.textContent = "Erro no app: " + msg + "  (toque aqui pra fechar)";
+  }
+  document.addEventListener("click", function (e) {
+    var el = document.getElementById("erro-global");
+    if (el && el.contains(e.target)) el.hidden = true;
+  });
+  window.addEventListener("error", function (e) {
+    var onde = (e.filename || "").split("/").pop();
+    mostrar((e.message || "erro") + (onde ? " [" + onde + ":" + e.lineno + "]" : ""));
+  });
+  window.addEventListener("unhandledrejection", function (e) {
+    mostrar((e.reason && e.reason.message) || String(e.reason));
+  });
+})();
+</script>
 <script src="./vendor/tesseract.min.js"></script>
 <script src="./vendor/pdf.min.js"></script>
 <script src="./vendor/xlsx.full.min.js"></script>
