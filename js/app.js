@@ -49,13 +49,81 @@
     $("#topbar-title").textContent = title;
     $("#btn-back").hidden = screenStack.length === 0;
     window.scrollTo(0, 0);
+    armarGuardaVoltar();
   }
+
+  // O botão/gesto "voltar" do Android saía do app (e a tela atual se perdia).
+  // Mantém uma entrada no histórico do navegador pra ele voltar só uma tela.
+  let guardaVoltar = false;
+  function armarGuardaVoltar() {
+    if (!guardaVoltar && screenStack.length) {
+      history.pushState({ app: true }, "");
+      guardaVoltar = true;
+    }
+  }
+  window.addEventListener("popstate", () => {
+    guardaVoltar = false;
+    if ($("#loading-overlay").hidden) goBack();
+    armarGuardaVoltar();
+  });
+  document.addEventListener("click", armarGuardaVoltar);
+
+  // A NF é gravada assim que é importada (e a cada ajuste na revisão), pra não
+  // se perder se ela voltar de tela ou o navegador recarregar o app.
+  let timerRascunho = null;
+  function salvarRascunho() {
+    clearTimeout(timerRascunho);
+    if (!currentSession) return;
+    const numeroNF = $("#input-numero-nf").value.trim();
+    const fornecedor = $("#input-fornecedor").value.trim();
+    if (mergeMode) {
+      if (!stagingItens) return;
+      currentSession.nfPendente = { itens: stagingItens, numeroNF, fornecedor };
+    } else if (currentSession.emRevisao) {
+      currentSession.numeroNF = numeroNF;
+      currentSession.fornecedor = fornecedor;
+      if (!currentSession.itens.length && !numeroNF) return; // em branco: nada a guardar ainda
+    } else {
+      return;
+    }
+    Db.saveSession(currentSession).catch((err) => alert("Não consegui salvar a NF no celular: " + (err && err.message)));
+  }
+  function agendarRascunho() {
+    clearTimeout(timerRascunho);
+    timerRascunho = setTimeout(salvarRascunho, 400);
+  }
+  $("#screen-review-nf").addEventListener("input", agendarRascunho);
+  $("#screen-review-nf").addEventListener("click", agendarRascunho);
+
+  // Se o celular reiniciar o app no meio da importação, avisa em qual etapa foi.
+  const CHAVE_IMPORT = "importEmAndamento";
+  function marcarImportacao(etapa) {
+    localStorage.setItem(CHAVE_IMPORT, JSON.stringify({ etapa, em: Date.now() }));
+  }
+  function fimImportacao() {
+    localStorage.removeItem(CHAVE_IMPORT);
+  }
+  function avisarImportacaoInterrompida() {
+    const dados = JSON.parse(localStorage.getItem(CHAVE_IMPORT) || "null");
+    fimImportacao();
+    if (!dados || Date.now() - dados.em > 10 * 60 * 1000) return;
+    const el = $("#erro-global");
+    el.textContent = `A importação anterior foi interrompida: o celular reiniciou o app enquanto estava ${dados.etapa}. Tente importar de novo e, se repetir, tire um print deste aviso. (toque pra fechar)`;
+    el.hidden = false;
+  }
+  ["input-xml", "input-pdf", "input-foto-nf"].forEach((id) => {
+    const campo = $(`#${id}`);
+    campo.addEventListener("click", () => marcarImportacao("escolhendo o arquivo"));
+    campo.addEventListener("cancel", fimImportacao);
+    campo.addEventListener("change", () => marcarImportacao("lendo o arquivo"), true);
+  });
 
   function goBack() {
     const prev = screenStack.pop();
     if (!prev) return;
     const saindoDe = $(".screen.active").id;
     if (saindoDe === "screen-scan") BarcodeScanner.parar();
+    if (saindoDe === "screen-review-nf") salvarRascunho();
     if (mergeMode && (saindoDe === "screen-review-nf" || saindoDe === "screen-import")) {
       mergeMode = false;
       stagingItens = null;
@@ -205,7 +273,7 @@
       return `<div class="sessao-item" data-id="${s.id}">
         <div class="sessao-info">
           <div class="sessao-nf">${(s.numeroNF || "").includes(",") ? "NFs" : "NF"} ${s.numeroNF || "(sem número)"} — ${s.fornecedor || "sem fornecedor"}</div>
-          <div class="sessao-meta">${ok}/${total} itens conferidos · ${new Date(s.criadoEm).toLocaleDateString("pt-BR")}</div>
+          <div class="sessao-meta">${s.emRevisao ? `NF importada (${total} itens) — toque pra revisar e começar` : `${ok}/${total} itens conferidos`}${s.nfPendente ? " · há uma NF a adicionar" : ""} · ${new Date(s.criadoEm).toLocaleDateString("pt-BR")}</div>
         </div>
         <button class="btn-excluir-sessao" data-id="${s.id}" aria-label="Excluir">🗑</button>
       </div>`;
@@ -217,8 +285,23 @@
         if (!catalogoIndex) await carregarIndiceCatalogo();
         if (garantirIdsUnicos(currentSession)) await Db.saveSession(currentSession);
         limparFiltroConferencia();
+        if (currentSession.emRevisao) {
+          abrirRevisao("Revisar itens da NF", currentSession.numeroNF, currentSession.fornecedor);
+          return;
+        }
         showScreen("screen-conference", `NF ${currentSession.numeroNF || ""}`, true);
         renderConference();
+        const pendente = currentSession.nfPendente;
+        if (pendente) {
+          if (confirm(`A NF ${pendente.numeroNF || "(sem número)"} foi importada mas ainda não entrou nesta conferência. Revisar agora? (Cancelar descarta essa NF)`)) {
+            mergeMode = true;
+            stagingItens = pendente.itens;
+            abrirRevisao("Revisar itens da nova NF", pendente.numeroNF, pendente.fornecedor);
+          } else {
+            delete currentSession.nfPendente;
+            await Db.saveSession(currentSession);
+          }
+        }
       });
     });
     el.querySelectorAll(".btn-excluir-sessao").forEach((btn) => {
@@ -237,6 +320,7 @@
   // ---------- IMPORTAR NF ----------
 
   function showImportStatus(msg, type) {
+    fimImportacao();
     const box = $("#import-status");
     box.hidden = false;
     box.textContent = msg;
@@ -252,6 +336,7 @@
   }
 
   function startReviewFromItens(itens, numeroNF, fornecedor) {
+    fimImportacao();
     const itensTagged = itens.map((it, idx) => ({
       ...it,
       id: novoItemId(),
@@ -264,11 +349,14 @@
       $("#input-fornecedor").value = fornecedor || "";
       renderTabelaItensNF();
       showScreen("screen-review-nf", "Revisar itens da nova NF", true);
+      salvarRascunho();
       return;
     }
 
     currentSession = {
-      id: newSessionId(),
+      // reimportar sem ter começado a conferência substitui o rascunho anterior
+      id: currentSession && currentSession.emRevisao ? currentSession.id : newSessionId(),
+      emRevisao: true,
       numeroNF: numeroNF || "",
       fornecedor: fornecedor || "",
       criadoEm: new Date().toISOString(),
@@ -279,6 +367,15 @@
     $("#input-fornecedor").value = currentSession.fornecedor;
     renderTabelaItensNF();
     showScreen("screen-review-nf", "Revisar itens da NF", true);
+    salvarRascunho();
+  }
+
+  // Reabre a tela de revisão de uma NF importada que ainda não foi confirmada.
+  function abrirRevisao(titulo, numeroNF, fornecedor) {
+    $("#input-numero-nf").value = numeroNF || "";
+    $("#input-fornecedor").value = fornecedor || "";
+    renderTabelaItensNF();
+    showScreen("screen-review-nf", titulo, true);
   }
 
   $("#input-xml").addEventListener("change", async (e) => {
@@ -445,6 +542,8 @@
       currentSession.fornecedor = juntarSemRepetir(currentSession.fornecedor, fornecedor);
       mergeMode = false;
       stagingItens = null;
+      delete currentSession.nfPendente;
+      clearTimeout(timerRascunho);
       await Db.saveSession(currentSession);
       limparFiltroConferencia();
       showScreen("screen-conference", `NF ${currentSession.numeroNF || ""}`, true);
@@ -455,6 +554,8 @@
     currentSession.numeroNF = numeroNF;
     currentSession.fornecedor = fornecedor;
     currentSession.itens.forEach((it) => { if (!it.numeroNF) it.numeroNF = numeroNF; });
+    delete currentSession.emRevisao;
+    clearTimeout(timerRascunho);
     await Db.saveSession(currentSession);
     limparFiltroConferencia();
     showScreen("screen-conference", `NF ${currentSession.numeroNF || ""}`, true);
@@ -1037,6 +1138,7 @@
   }
 
   showScreen("screen-home", "Conferência de Recebimento", false);
+  avisarImportacaoInterrompida();
   carregarCatalogoPadraoSeVazio().then(carregarIndiceCatalogo).then(() => { renderHome(); if (currentSession && $(".screen.active").id === "screen-conference") renderConference(); });
   renderHome();
 })();
